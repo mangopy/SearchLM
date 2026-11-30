@@ -5,10 +5,10 @@ import subprocess
 import time
 import math
 import argparse
-from httpx import main
+import sys
+import tempfile
 from src.utilize.metrics import eval_acc, eval_f1, eval_em
 from src.utilize.utilize import load_data, write_file, printf
-from vllm import LLM, SamplingParams
 import numpy as np
 import random
 
@@ -29,38 +29,72 @@ class RAGEvaluator:
 
 
 def paralle_launch(model_name, file, data, devices):
-    processes = []
-    length = math.floor(len(data) // len(devices)) + 1
-    output_files = []
-    for ids, device in enumerate(devices):
-        # time.sleep(20)
-        left, right = ids * length, (ids + 1) * length
-        input_file = os.path.join(global_log, f'raw.{left}.{right}.json')
-        write_file(data[left: right], input_file)
+    if not data:
+        raise ValueError("Cannot launch workers for an empty input dataset")
+    devices = [str(device).strip() for device in devices if str(device).strip()]
+    if not devices:
+        raise ValueError("At least one CUDA device is required")
+    for index, row in enumerate(data):
+        if 'query_id' not in row:
+            raise ValueError(f"Input {index} is missing query_id")
 
-        output_file = os.path.join(global_log, f'cache.{left}.{right}.json')
-        log_file = os.path.join(global_log, f'log.{left}.{right}.txt')
+    cache_root = os.path.abspath(os.path.expanduser(global_log))
+    os.makedirs(cache_root, exist_ok=True)
+    run_dir = tempfile.mkdtemp(prefix='searchlm-', dir=cache_root)
+    worker_file = os.path.abspath(file)
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    length = math.ceil(len(data) / len(devices))
+    workers = []
+    try:
+        for ids, device in enumerate(devices):
+            left, right = ids * length, min((ids + 1) * length, len(data))
+            if left >= len(data):
+                break
+            shard = data[left:right]
+            input_file = os.path.join(run_dir, f'raw.{left}.{right}.json')
+            output_file = os.path.join(run_dir, f'cache.{left}.{right}.json')
+            log_file = os.path.join(run_dir, f'log.{left}.{right}.txt')
+            with open(input_file, 'w') as input_stream:
+                json.dump(shard, input_stream, ensure_ascii=False)
+            env = os.environ.copy()
+            env['CUDA_VISIBLE_DEVICES'] = device
+            env['PYTHONPATH'] = os.pathsep.join(filter(None, [repo_root, env.get('PYTHONPATH')]))
+            command = [sys.executable, worker_file, '--model_name', model_name,
+                       '--input_file', input_file, '--output_file', output_file]
+            with open(log_file, 'w') as log:
+                process = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT)
+            workers.append((process, output_file, log_file, shard))
 
-        # torchrun --master_addr {port} --nproc_per_node=1
-        command = f"""CUDA_VISIBLE_DEVICES={device} python {file} \
---model_name {model_name} \
---input_file {input_file} \
---output_file {output_file} > {log_file} 2>&1"""
+        print(f'launch {len(workers)} processes; logs: {run_dir}')
+        for process, _, log_file, _ in workers:
+            returncode = process.wait()
+            if returncode != 0:
+                raise RuntimeError(f"Worker exited with status {returncode}; see {log_file}")
 
-        process = subprocess.Popen(command, shell=True)
-        processes.append(process)
-        output_files.append(output_file)
-
-    print(f'launch {len(processes)} processes...')
-    for process in processes:
-        process.wait()
-    print(f'end {len(processes)} processes...')
-
-    cache = sum([load_data(file) for file in output_files], [])
-
-    # assert len(data) == len(cache)
-    print(len(cache))
-    return cache
+        cache = []
+        for _, output_file, log_file, shard in workers:
+            try:
+                with open(output_file) as output_stream:
+                    output = json.load(output_stream)
+                if not isinstance(output, list) or len(output) != len(shard):
+                    raise ValueError(f"Expected {len(shard)} output rows")
+                expected_ids = [row['query_id'] for row in shard]
+                output_ids = [row['query_id'] for row in output]
+                if output_ids != expected_ids:
+                    raise ValueError(f"query_id order or values differ: {output_ids!r} != {expected_ids!r}")
+            except Exception as exc:
+                raise RuntimeError(f"Invalid worker output {output_file}; see {log_file}: {exc}") from exc
+            cache.extend(output)
+        return cache
+    finally:
+        for process, _, _, _ in workers:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
 
     
 

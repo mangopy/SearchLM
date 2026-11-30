@@ -1,11 +1,15 @@
 import os
-from tuning import train
-from inference import inference, entropy, formate, reward
-import torch
-import numpy as np
-import random
+from pathlib import Path
+import sys
+
+# Support the documented `python src/run.py` and torchrun entry points.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 def set_seed(seed: int):
+    import random
+    import numpy as np
+    import torch
+
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -15,21 +19,22 @@ def set_seed(seed: int):
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
 
-# set_seed(42)
+def main():
+    procedure = os.environ.get("PROCEDURE")
+    if procedure in ("align", "sft"):
+        from src.tuning import train
 
-if __name__ == '__main__':
-    procedure = os.environ['PROCEDURE']
-    if procedure == 'align':
-        train(_type='align')
-    elif procedure == 'sft':
-        train(_type='sft')
-    elif procedure == 'formate':
-        formate()
-    elif procedure == 'inference':
-        inference()
-    elif procedure == 'entropy':
-        entropy()
-    elif procedure == 'reward':
-        reward()
+        train(_type=procedure)
+    elif procedure in ("formate", "inference", "entropy", "reward"):
+        from src import inference
+
+        getattr(inference, procedure)()
     else:
-        raise "Not implemented procedure ..."
+        raise ValueError(
+            f"Unknown PROCEDURE {procedure!r}; expected align, sft, formate, "
+            "inference, entropy, or reward."
+        )
+
+
+if __name__ == "__main__":
+    main()

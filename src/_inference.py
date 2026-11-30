@@ -97,6 +97,19 @@ def _inference(model: SearchLM, example, max_iter=20, k=10):
     return {"query_id": example['query_id'], 'answer': example['answer'], "pred": pred, "messages": messages, "rank": [{"messages": r} for r in rank],}
 
 
+def infer_examples(model, data):
+    results = []
+    for index, example in enumerate(tqdm(data)):
+        try:
+            results.append(_inference(model=model, example=example))
+        except Exception as exc:
+            raise RuntimeError(
+                f"Inference failed at input {index}, query_id={example.get('query_id')!r}, "
+                f"question={example.get('question')!r}: {exc}"
+            ) from exc
+    return results
+
+
 # PROCEDURE=inference CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6 python ./src/run.py \
 
 if __name__ == '__main__':
@@ -111,14 +124,6 @@ if __name__ == '__main__':
     devices = os.environ.get('CUDA_VISIBLE_DEVICES', '0')
     devices = devices.split(',')
     sllm = SearchLM(args.model_name, devices)
-    results = []
-    cnt = 0
-    for example in tqdm(data):
-        try:
-            result = _inference(model=sllm, example=example)
-            results.append(result)
-        except:
-            cnt += 1
-    print(cnt)
+    results = infer_examples(sllm, data)
     with open(args.output_file, 'w') as f:
         json.dump(results, f, indent=4)

@@ -41,22 +41,29 @@ def _encode_supervised_example(
         cutoff_len: int,
         leave_last_one: bool = False
 ) -> Tuple[List[int], List[int]]:
-    input_ids = []
-    labels = []
-    system_prompt = tokenizer.apply_chat_template(conversation=[{"role": "system", "content": ""}])
-    for i in range(0, len(messages), 2):
-        user = tokenizer.apply_chat_template(conversation=[messages[i]])
-        assistant = tokenizer.apply_chat_template(conversation=[messages[i], messages[i+1]])[len(user):]
-        if i!=0:
-            user = user[len(system_prompt):]
-        input_ids += user + assistant
-        if leave_last_one:
-            if i+1==len(messages)-1:
-                labels += [-100] * len(user) + assistant
-            else:
-                labels += [-100] * len(user + assistant) 
-        else:
-            labels += [-100] * len(user) + assistant
+    def encode(conversation):
+        return tokenizer.apply_chat_template(
+            conversation=conversation, tokenize=True,
+            add_generation_prompt=False, return_dict=False,
+        )
+
+    # Render one conversation so the template inserts its default system message
+    # and BOS exactly once. An empty system message is not that default prefix.
+    input_ids = encode(messages)
+    labels = [IGNORE_INDEX] * len(input_ids)
+    assistant_indices = [i for i, message in enumerate(messages) if message['role'] == 'assistant']
+    if not assistant_indices:
+        raise ValueError("Training messages must include an assistant response")
+    if leave_last_one:
+        assistant_indices = assistant_indices[-1:]
+    for i in assistant_indices:
+        if i == 0:
+            raise ValueError("An assistant response must have a preceding prompt")
+        before = encode(messages[:i])
+        through = encode(messages[:i + 1])
+        if input_ids[:len(before)] != before or input_ids[:len(through)] != through:
+            raise ValueError("Chat template does not preserve conversation prefixes; cannot align assistant labels")
+        labels[len(before):len(through)] = input_ids[len(before):len(through)]
     return input_ids[:cutoff_len], labels[:cutoff_len]
 
 

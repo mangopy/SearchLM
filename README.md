@@ -144,6 +144,28 @@ Note that:
 2. You can customize the arguments like `per_device_train_batch_size`, `gradient_accumulation_steps` and `training epoch` based on your own computational resource.
 
 
+# Validation
+
+Run the CPU regression checks without loading model weights:
+
+```shell
+python -m unittest discover -s tests -v
+```
+
+To also check multi-turn input IDs and assistant labels with the Qwen2.5-7B-Instruct
+and Mistral-7B-Instruct-v0.3 templates, cache those tokenizers first and run:
+
+```shell
+SEARCHLM_TEST_REAL_TOKENIZERS=1 python -m unittest discover -s tests -v
+```
+
+Multi-turn training uses the complete conversation template. Regenerate tokenized
+datasets after changing this encoding. Worker launches use separate directories
+under `~/global_log`; failed workers, missing rows, and mismatched query IDs raise
+errors before scoring. Logs are retained in the run directory. Warmup preparation
+also reports invalid trajectories instead of silently discarding them. These tests
+do not run GPU training or model evaluation.
+
 # Acknowledgement
 We sincerely thank prior work, including [ColBERT](https://github.com/stanford-futuredata/ColBERT/tree/main), [RankGPT](https://github.com/sunnweiwei/RankGPT), and [Llama-Factory](https://github.com/hiyouga/LLaMA-Factory/tree/main).
 
